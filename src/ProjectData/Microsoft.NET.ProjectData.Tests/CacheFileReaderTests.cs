@@ -2796,6 +2796,161 @@ public class CacheFileReaderTests : IDisposable
 		Assert.EndsWith("Sample.Analyzer.dll", Assert.Single(slices[0].AnalyzerReferences));
 	}
 
+	private const string RequestDelegateGenerator = "Microsoft.AspNetCore.Http.RequestDelegateGenerator.dll";
+	private const string ConfigurationBindingGenerator = "Microsoft.Extensions.Configuration.Binder.SourceGeneration.dll";
+
+	[Theory]
+	[InlineData(null, false, false)]
+	[InlineData("/features:\"InterceptorsNamespaces=;Microsoft.Extensions.Validation.Generated\"", false, false)]
+	[InlineData("/features:\"InterceptorsNamespaces=;Microsoft.AspNetCore.Http.Generated;Microsoft.Extensions.Validation.Generated\"", true, false)]
+	[InlineData("/features:\"InterceptorsNamespaces=;Microsoft.Extensions.Configuration.Binder.SourceGeneration\"", false, true)]
+	[InlineData("/features:\"InterceptorsNamespaces=;Microsoft.AspNetCore.Http.Generated;Microsoft.Extensions.Configuration.Binder.SourceGeneration\"", true, true)]
+	[InlineData("-features:InterceptorsNamespaces=global", true, true)]
+	[InlineData("/features:InterceptorsNamespaces=Microsoft.Extensions", false, true)]
+	[InlineData("/features:InterceptorsNamespaces=Microsoft.AspNetCore.Http.Generated.Extra", false, false)]
+	[InlineData("/features:interceptorsnamespaces=Microsoft.AspNetCore.Http.Generated", false, false)]
+	public async Task LegacyFrameworkPack_OffByDefaultInterceptorGenerators_RequireEnabledInterceptorNamespace(
+		string? featuresArgument,
+		bool expectRequestDelegateGenerator,
+		bool expectConfigurationBindingGenerator)
+	{
+		using TempPack pack = TempPack.Create("Test.Fake.Ref", "10.0.7", managed: [], analyzers: ["Sample.Analyzer.dll", RequestDelegateGenerator, ConfigurationBindingGenerator]);
+
+		string content = $$"""
+			version=2.3
+
+			[project]
+			language=C#
+
+			[sliceDimensions]
+			TargetFramework=net10.0
+
+			[commandLineArguments]
+			/nullable:enable
+			{{featuresArgument}}
+
+			[frameworkPacks]
+			Test.Fake.Ref
+			""";
+
+		ImmutableArray<CachedSliceData> slices = await ParseWithDotNetRoot(content, pack.DotNetRoot);
+
+		ImmutableArray<string> analyzers = Assert.Single(slices).AnalyzerReferences;
+		Assert.Single(analyzers, a => a.EndsWith("Sample.Analyzer.dll", StringComparison.Ordinal));
+		Assert.Equal(expectRequestDelegateGenerator, analyzers.Any(a => a.EndsWith(RequestDelegateGenerator, StringComparison.Ordinal)));
+		Assert.Equal(expectConfigurationBindingGenerator, analyzers.Any(a => a.EndsWith(ConfigurationBindingGenerator, StringComparison.Ordinal)));
+	}
+
+	[Fact]
+	public async Task LegacyFrameworkPack_OffByDefaultInterceptorGenerators_LastFeatureValueWins()
+	{
+		using TempPack pack = TempPack.Create("Test.Fake.Ref", "10.0.7", managed: [], analyzers: [RequestDelegateGenerator, ConfigurationBindingGenerator]);
+
+		string content = """
+			version=2.3
+
+			[project]
+			language=C#
+
+			[sliceDimensions]
+			TargetFramework=net10.0
+
+			[commandLineArguments]
+			/features:"InterceptorsNamespaces=Microsoft.AspNetCore.Http.Generated"
+			/features:strict,InterceptorsNamespaces=Microsoft.Extensions.Configuration.Binder.SourceGeneration
+
+			[frameworkPacks]
+			Test.Fake.Ref
+			""";
+
+		ImmutableArray<CachedSliceData> slices = await ParseWithDotNetRoot(content, pack.DotNetRoot);
+
+		string analyzer = Assert.Single(Assert.Single(slices).AnalyzerReferences);
+		Assert.EndsWith(ConfigurationBindingGenerator, analyzer);
+	}
+
+	[Fact]
+	public async Task LegacyFrameworkPack_OffByDefaultInterceptorGenerators_BareNamespaceFeatureOverridesEarlierValue()
+	{
+		using TempPack pack = TempPack.Create("Test.Fake.Ref", "10.0.7", managed: [], analyzers: [RequestDelegateGenerator, ConfigurationBindingGenerator]);
+
+		string content = """
+			version=2.3
+
+			[project]
+			language=C#
+
+			[sliceDimensions]
+			TargetFramework=net10.0
+
+			[commandLineArguments]
+			/features:InterceptorsNamespaces=global
+			/features:InterceptorsNamespaces
+
+			[frameworkPacks]
+			Test.Fake.Ref
+			""";
+
+		ImmutableArray<CachedSliceData> slices = await ParseWithDotNetRoot(content, pack.DotNetRoot);
+
+		Assert.Empty(Assert.Single(slices).AnalyzerReferences);
+	}
+
+	[Fact]
+	public async Task LegacyFrameworkPack_OffByDefaultInterceptorGenerators_BareFeaturesClearsEarlierValues()
+	{
+		using TempPack pack = TempPack.Create("Test.Fake.Ref", "10.0.7", managed: [], analyzers: [RequestDelegateGenerator, ConfigurationBindingGenerator]);
+
+		string content = """
+			version=2.3
+
+			[project]
+			language=C#
+
+			[sliceDimensions]
+			TargetFramework=net10.0
+
+			[commandLineArguments]
+			/features:InterceptorsNamespaces=global
+			/features
+
+			[frameworkPacks]
+			Test.Fake.Ref
+			""";
+
+		ImmutableArray<CachedSliceData> slices = await ParseWithDotNetRoot(content, pack.DotNetRoot);
+
+		Assert.Empty(Assert.Single(slices).AnalyzerReferences);
+	}
+
+	[Fact]
+	public async Task LegacyFrameworkPack_OffByDefaultInterceptorGenerators_ExplicitAnalyzerReferencesArePreserved()
+	{
+		using TempPack pack = TempPack.Create("Test.Fake.Ref", "10.0.7", managed: [], analyzers: [RequestDelegateGenerator, ConfigurationBindingGenerator]);
+
+		string content = $$"""
+			version=2.3
+
+			[project]
+			language=C#
+
+			[sliceDimensions]
+			TargetFramework=net10.0
+
+			[analyzerReferences]
+			C:\shared\{{ConfigurationBindingGenerator}}
+
+			[frameworkPacks]
+			Test.Fake.Ref
+			""";
+
+		ImmutableArray<CachedSliceData> slices = await ParseWithDotNetRoot(content, pack.DotNetRoot);
+
+		string analyzer = Assert.Single(Assert.Single(slices).AnalyzerReferences);
+		Assert.EndsWith(ConfigurationBindingGenerator, analyzer);
+		Assert.DoesNotContain(pack.DotNetRoot, analyzer, StringComparison.OrdinalIgnoreCase);
+	}
+
 	[Fact]
 	public async Task FrameworkPacks_Expand_FromBoundSdkPathDotNetRoot()
 	{
@@ -3163,7 +3318,7 @@ public class CacheFileReaderTests : IDisposable
 
 		string enabledContent = content.Replace(
 			"[sdkAnalyzerPacks]",
-			"[commandLineArguments]\n/features:InterceptorsNamespaces=Microsoft.AspNetCore.Http.Generated\n\n[sdkAnalyzerPacks]",
+			"[commandLineArguments]\n/features:InterceptorsNamespaces=Microsoft.AspNetCore\n\n[sdkAnalyzerPacks]",
 			StringComparison.Ordinal);
 		slices = await ParseWithNuGetRoot(enabledContent, pack.NuGetRoot, pack.SdkPath);
 		Assert.Equal(2, Assert.Single(slices).AnalyzerReferences.Length);

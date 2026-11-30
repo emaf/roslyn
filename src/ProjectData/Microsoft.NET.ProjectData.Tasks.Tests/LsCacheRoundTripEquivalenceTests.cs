@@ -28,10 +28,15 @@ public sealed class DotnetRootEnvCollection
 [Collection(DotnetRootEnvCollection.Name)]
 public class LsCacheRoundTripEquivalenceTests
 {
-	[Theory]
-	[InlineData(false)]
-	[InlineData(true)]
-	public async Task FullRoundTrip_RemovedFrameworkAnalyzers_StayRemoved(bool keepOne)
+	[Fact]
+	public Task FullRoundTrip_RemovedFrameworkAnalyzers_StayRemoved()
+		=> VerifyFullRoundTrip_RemovedFrameworkAnalyzers(keepOne: false);
+
+	[Fact]
+	public Task FullRoundTrip_KeptFrameworkAnalyzer_StaysSelected()
+		=> VerifyFullRoundTrip_RemovedFrameworkAnalyzers(keepOne: true);
+
+	private async Task VerifyFullRoundTrip_RemovedFrameworkAnalyzers(bool keepOne)
 	{
 		using TempPack pack = TempPack.Create(
 			"Test.Selection.App.Ref", "10.0.7",
@@ -71,7 +76,53 @@ public class LsCacheRoundTripEquivalenceTests
 			Environment.SetEnvironmentVariable("DOTNET_ROOT", previous);
 		}
 	}
-	
+
+	[Fact]
+	public void FrameworkAnalyzerSelections_UsePlatformPathCaseSensitivity()
+	{
+		using TempPack pack = TempPack.Create(
+			"Test.Selection.App.Ref", "10.0.7",
+			managed: [],
+			analyzers: ["CaseSensitive.dll", "casesensitive.dll"]);
+		string projectFile = Path.Combine(pack.Root, "App.csproj");
+		string analyzerDirectory = Path.Combine(pack.DotNetRoot, "packs", "Test.Selection.App.Ref", "10.0.7", "analyzers", "dotnet", "cs");
+		string? previousDotnetRoot = Environment.GetEnvironmentVariable("DOTNET_ROOT");
+		try
+		{
+			Environment.SetEnvironmentVariable("DOTNET_ROOT", pack.DotNetRoot);
+			string content = ProjectDataWriter.BuildContent(
+				projectFile, writeHeader: true, isPrimary: true, lastDtbSucceeded: true,
+				sliceDimensions: [MakeKvp("TargetFramework", "net10.0")],
+				properties: null, commandLineArguments: null, sourceFiles: null, metadataReferences: null,
+				analyzerReferences:
+				[
+					MakeItem(Path.Combine(analyzerDirectory, "CaseSensitive.dll")),
+					MakeItem(Path.Combine(analyzerDirectory, "casesensitive.dll")),
+				],
+				analyzerConfigFiles: null, additionalFiles: null);
+			string normalized = content.Replace("\r\n", "\n");
+			string selections = normalized.Split("[frameworkAnalyzerReferences]\n", StringSplitOptions.None)[1]
+				.Split("\n\n", StringSplitOptions.None)[0];
+			string[] selectedPaths = selections.Split('\n', StringSplitOptions.RemoveEmptyEntries);
+
+			if (OperatingSystem.IsLinux())
+			{
+				Assert.Contains("Test.Selection.App.Ref/analyzers/dotnet/cs/CaseSensitive.dll", selectedPaths);
+				Assert.Contains("Test.Selection.App.Ref/analyzers/dotnet/cs/casesensitive.dll", selectedPaths);
+			}
+			else
+			{
+				Assert.Single(selectedPaths);
+				Assert.Contains("Test.Selection.App.Ref/analyzers/dotnet/cs/", selectedPaths[0], StringComparison.Ordinal);
+				Assert.EndsWith(".dll", selectedPaths[0], StringComparison.Ordinal);
+			}
+		}
+		finally
+		{
+			Environment.SetEnvironmentVariable("DOTNET_ROOT", previousDotnetRoot);
+		}
+	}
+
 	[Theory]
 	[InlineData("EnableHotReloadInRuntimeConfigDevFile", "false")]
 	[InlineData("HotReloadAutoRestart", "true")]

@@ -46,12 +46,6 @@ public static class CacheFileReader
 	private const int ProjectReferenceMetadataMinorVersion = 1;
 	private const int AnalyzerSelectionMinorVersion = 4;
 
-	private static readonly Dictionary<string, string> LegacyInterceptorGenerators = new(StringComparer.OrdinalIgnoreCase)
-	{
-		["Microsoft.AspNetCore.Http.RequestDelegateGenerator.dll"] = "Microsoft.AspNetCore.Http.Generated",
-		["Microsoft.Extensions.Configuration.Binder.SourceGeneration.dll"] = "Microsoft.Extensions.Configuration.Binder.SourceGeneration",
-	};
-
 	/// <summary>
 	/// The wire-format version header is <c>version=&lt;major&gt;[.&lt;minor&gt;]</c>. The reader
 	/// accepts any file whose MAJOR version matches the major it was built for, regardless of
@@ -380,52 +374,6 @@ public static class CacheFileReader
 			minorSpan = minorSpan[..nextSeparator];
 
 		return int.TryParse(minorSpan, out minor) && minor >= 0;
-	}
-
-	private static string? GetInterceptorsNamespaces(IEnumerable<string> commandLineArguments)
-	{
-		string? value = null;
-		foreach (string argument in commandLineArguments)
-		{
-			if (argument.Length < 2 || (argument[0] != '/' && argument[0] != '-'))
-				continue;
-
-			string option = argument[1..];
-			if (string.Equals(option, "features", StringComparison.OrdinalIgnoreCase))
-			{
-				value = null;
-				continue;
-			}
-
-			const string featuresPrefix = "features:";
-			if (!option.StartsWith(featuresPrefix, StringComparison.OrdinalIgnoreCase))
-				continue;
-
-			string features = Unquote(option[featuresPrefix.Length..]);
-			foreach (string feature in features.Split(',', StringSplitOptions.RemoveEmptyEntries))
-			{
-				int equals = feature.IndexOf('=');
-				if (equals > 0 && string.Equals(feature[..equals], "InterceptorsNamespaces", StringComparison.Ordinal))
-					value = feature[(equals + 1)..].Trim('"');
-				else if (equals < 0 && string.Equals(feature, "InterceptorsNamespaces", StringComparison.Ordinal))
-					value = "true";
-			}
-		}
-
-		return value;
-	}
-
-	private static string Unquote(string value)
-		=> value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
-
-	private static bool IsLegacyInterceptorGeneratorPermitted(string analyzerPath, string? interceptorsNamespaces)
-	{
-		string fileName = Path.GetFileName(analyzerPath);
-		if (!LegacyInterceptorGenerators.TryGetValue(fileName, out string? generatorNamespace))
-			return true;
-
-		return string.Equals(interceptorsNamespaces, "true", StringComparison.Ordinal)
-			|| (interceptorsNamespaces?.Split(';').Contains(generatorNamespace, StringComparer.Ordinal) ?? false);
 	}
 
 	/// <summary>
@@ -865,7 +813,7 @@ public static class CacheFileReader
 			else
 			{
 				ImmutableArray<string> legacyAnalyzerRefs = legacyFrameworkAnalyzerRefs.AddRange(this.ExpandSdkAnalyzerPacks());
-				packAnalyzerRefs = this.FilterLegacyInterceptorGenerators(legacyAnalyzerRefs);
+				packAnalyzerRefs = InterceptorGeneratorFilter.Filter(legacyAnalyzerRefs, this.CommandLineArguments);
 			}
 
 			return new CachedSliceData
@@ -977,26 +925,6 @@ public static class CacheFileReader
 			}
 
 			return analyzerRefs.ToImmutable();
-		}
-
-		private ImmutableArray<string> FilterLegacyInterceptorGenerators(ImmutableArray<string> analyzerReferences)
-		{
-			string? interceptorsNamespaces = GetInterceptorsNamespaces(this.CommandLineArguments);
-			ImmutableArray<string>.Builder filtered = ImmutableArray.CreateBuilder<string>(analyzerReferences.Length);
-			foreach (string analyzerPath in analyzerReferences)
-			{
-				if (!IsLegacyInterceptorGeneratorPermitted(analyzerPath, interceptorsNamespaces))
-				{
-					System.Diagnostics.Trace.TraceInformation(
-						"[lscache] Skipping legacy analyzer {0} because its interceptor namespace is not enabled.",
-						analyzerPath);
-					continue;
-				}
-
-				filtered.Add(analyzerPath);
-			}
-
-			return filtered.ToImmutable();
 		}
 
 		private ImmutableArray<string> ExpandSelectedPackAnalyzers(List<string> lines, bool isFrameworkPack)
