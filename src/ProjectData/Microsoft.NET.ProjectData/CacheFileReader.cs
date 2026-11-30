@@ -43,6 +43,14 @@ public static class CacheFileReader
 	private const string CacheFileExtension = ".lscache";
 
 	private const string VersionLinePrefix = "version=";
+	private const int ProjectReferenceMetadataMinorVersion = 1;
+	private const int AnalyzerSelectionMinorVersion = 4;
+
+	private static readonly Dictionary<string, string> LegacyInterceptorGenerators = new(StringComparer.OrdinalIgnoreCase)
+	{
+		["Microsoft.AspNetCore.Http.RequestDelegateGenerator.dll"] = "Microsoft.AspNetCore.Http.Generated",
+		["Microsoft.Extensions.Configuration.Binder.SourceGeneration.dll"] = "Microsoft.Extensions.Configuration.Binder.SourceGeneration",
+	};
 
 	/// <summary>
 	/// The wire-format version header is <c>version=&lt;major&gt;[.&lt;minor&gt;]</c>. The reader
@@ -345,8 +353,79 @@ public static class CacheFileReader
 	private static bool HasAuthoritativeProjectReferenceDefaults(string? versionHeader)
 	{
 		// Version 2.1 established that omitted ReferenceOutputAssembly means true.
-		// Version 3 retains that contract even though its minor version resets to zero.
-		return TryParseMajorVersion(versionHeader, out int major) && major >= 3;
+		return TryParseMajorVersion(versionHeader, out int major)
+			&& (major > 2
+				|| (major == 2 && TryParseMinorVersion(versionHeader, out int minor) && minor >= ProjectReferenceMetadataMinorVersion));
+	}
+
+	private static bool HasAuthoritativeAnalyzerSelections(string? versionHeader)
+		=> TryParseMajorVersion(versionHeader, out int major)
+			&& (major > 2
+				|| (major == 2 && TryParseMinorVersion(versionHeader, out int minor) && minor >= AnalyzerSelectionMinorVersion));
+
+	private static bool TryParseMinorVersion(string? versionHeader, out int minor)
+	{
+		minor = 0;
+		if (versionHeader is null || !versionHeader.StartsWith(VersionLinePrefix, StringComparison.Ordinal))
+			return false;
+
+		ReadOnlySpan<char> version = versionHeader.AsSpan(VersionLinePrefix.Length);
+		int majorSeparator = version.IndexOf('.');
+		if (majorSeparator < 0)
+			return true;
+
+		ReadOnlySpan<char> minorSpan = version[(majorSeparator + 1)..];
+		int nextSeparator = minorSpan.IndexOf('.');
+		if (nextSeparator >= 0)
+			minorSpan = minorSpan[..nextSeparator];
+
+		return int.TryParse(minorSpan, out minor) && minor >= 0;
+	}
+
+	private static string? GetInterceptorsNamespaces(IEnumerable<string> commandLineArguments)
+	{
+		string? value = null;
+		foreach (string argument in commandLineArguments)
+		{
+			if (argument.Length < 2 || (argument[0] != '/' && argument[0] != '-'))
+				continue;
+
+			string option = argument[1..];
+			if (string.Equals(option, "features", StringComparison.OrdinalIgnoreCase))
+			{
+				value = null;
+				continue;
+			}
+
+			const string featuresPrefix = "features:";
+			if (!option.StartsWith(featuresPrefix, StringComparison.OrdinalIgnoreCase))
+				continue;
+
+			string features = Unquote(option[featuresPrefix.Length..]);
+			foreach (string feature in features.Split(',', StringSplitOptions.RemoveEmptyEntries))
+			{
+				int equals = feature.IndexOf('=');
+				if (equals > 0 && string.Equals(feature[..equals], "InterceptorsNamespaces", StringComparison.Ordinal))
+					value = feature[(equals + 1)..].Trim('"');
+				else if (equals < 0 && string.Equals(feature, "InterceptorsNamespaces", StringComparison.Ordinal))
+					value = "true";
+			}
+		}
+
+		return value;
+	}
+
+	private static string Unquote(string value)
+		=> value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
+
+	private static bool IsLegacyInterceptorGeneratorPermitted(string analyzerPath, string? interceptorsNamespaces)
+	{
+		string fileName = Path.GetFileName(analyzerPath);
+		if (!LegacyInterceptorGenerators.TryGetValue(fileName, out string? generatorNamespace))
+			return true;
+
+		return string.Equals(interceptorsNamespaces, "true", StringComparison.Ordinal)
+			|| (interceptorsNamespaces?.Split(';').Contains(generatorNamespace, StringComparer.Ordinal) ?? false);
 	}
 
 	/// <summary>
@@ -413,6 +492,7 @@ public static class CacheFileReader
 		}
 
 		bool hasAuthoritativeProjectReferenceDefaults = HasAuthoritativeProjectReferenceDefaults(firstLine);
+		bool hasAuthoritativeAnalyzerSelections = HasAuthoritativeAnalyzerSelections(firstLine);
 		ImmutableArray<CachedSliceData>.Builder slices = ImmutableArray.CreateBuilder<CachedSliceData>();
 		SliceBuilder? currentSlice = null;
 		string? currentSection = null;
@@ -451,13 +531,13 @@ public static class CacheFileReader
 
 				if (currentSection == CacheFormat.Sections.Project)
 				{
-					currentSlice ??= new SliceBuilder(resolver, projectDirectory, stringPool, hasAuthoritativeProjectReferenceDefaults, cancellationToken);
+					currentSlice ??= new SliceBuilder(resolver, projectDirectory, stringPool, hasAuthoritativeProjectReferenceDefaults, hasAuthoritativeAnalyzerSelections, cancellationToken);
 				}
 
 				continue;
 			}
 
-			currentSlice ??= new SliceBuilder(resolver, projectDirectory, stringPool, hasAuthoritativeProjectReferenceDefaults, cancellationToken);
+			currentSlice ??= new SliceBuilder(resolver, projectDirectory, stringPool, hasAuthoritativeProjectReferenceDefaults, hasAuthoritativeAnalyzerSelections, cancellationToken);
 
 			switch (currentSection)
 			{
@@ -484,6 +564,9 @@ public static class CacheFileReader
 					break;
 				case CacheFormat.Sections.FrameworkPacks:
 					currentSlice.FrameworkPacks.Add(line);
+					break;
+				case CacheFormat.Sections.SdkAnalyzerPacks:
+					currentSlice.SdkAnalyzerPacks.Add(line);
 					break;
 				case CacheFormat.Sections.FrameworkAnalyzerReferences:
 					currentSlice.FrameworkAnalyzerReferences.Add(line);
@@ -709,6 +792,7 @@ public static class CacheFileReader
 		private readonly string projectDirectory;
 		private readonly StringPool? stringPool;
 		private readonly bool hasAuthoritativeProjectReferenceDefaults;
+		private readonly bool hasAuthoritativeAnalyzerSelections;
 		private readonly CancellationToken cancellationToken;
 
 		public SliceBuilder(
@@ -716,12 +800,14 @@ public static class CacheFileReader
 			string projectDirectory,
 			StringPool? stringPool,
 			bool hasAuthoritativeProjectReferenceDefaults,
+			bool hasAuthoritativeAnalyzerSelections,
 			CancellationToken cancellationToken)
 		{
 			this.resolver = resolver;
 			this.projectDirectory = projectDirectory;
 			this.stringPool = stringPool;
 			this.hasAuthoritativeProjectReferenceDefaults = hasAuthoritativeProjectReferenceDefaults;
+			this.hasAuthoritativeAnalyzerSelections = hasAuthoritativeAnalyzerSelections;
 			this.cancellationToken = cancellationToken;
 		}
 
@@ -739,6 +825,7 @@ public static class CacheFileReader
 		public List<string> EmbeddedResourceLines = [];
 		public List<string> ProjectReferenceLines = [];
 		public List<string> FrameworkPacks = [];
+		public List<string> SdkAnalyzerPacks = [];
 		public List<string> FrameworkAnalyzerReferences = [];
 		public List<string> SdkAnalyzerPackageReferences = [];
 		public List<string> SdkAnalyzerConfigPolicy = [];
@@ -768,10 +855,18 @@ public static class CacheFileReader
 
 		public CachedSliceData Build(string projectFilePath)
 		{
-			ImmutableArray<string> packManagedRefs = this.ExpandFrameworkPacks();
-			ImmutableArray<string> packAnalyzerRefs = this.ExpandSelectedPackAnalyzers(this.FrameworkAnalyzerReferences, isFrameworkPack: true);
-			ImmutableArray<string> sdkPackAnalyzerRefs = this.ExpandSelectedPackAnalyzers(this.SdkAnalyzerPackageReferences, isFrameworkPack: false);
-			ImmutableArray<string> analyzerRefs = packAnalyzerRefs.AddRange(sdkPackAnalyzerRefs);
+			(ImmutableArray<string> packManagedRefs, ImmutableArray<string> legacyFrameworkAnalyzerRefs) = this.ExpandFrameworkPacks();
+			ImmutableArray<string> packAnalyzerRefs;
+			if (this.hasAuthoritativeAnalyzerSelections)
+			{
+				packAnalyzerRefs = this.ExpandSelectedPackAnalyzers(this.FrameworkAnalyzerReferences, isFrameworkPack: true)
+					.AddRange(this.ExpandSelectedPackAnalyzers(this.SdkAnalyzerPackageReferences, isFrameworkPack: false));
+			}
+			else
+			{
+				ImmutableArray<string> legacyAnalyzerRefs = legacyFrameworkAnalyzerRefs.AddRange(this.ExpandSdkAnalyzerPacks());
+				packAnalyzerRefs = this.FilterLegacyInterceptorGenerators(legacyAnalyzerRefs);
+			}
 
 			return new CachedSliceData
 			{
@@ -781,7 +876,7 @@ public static class CacheFileReader
 				CommandLineArguments = this.BuildStringArray(this.CommandLineArguments),
 				SourceFiles = this.BuildSourceFiles(),
 				MetadataReferences = this.BuildMetadataReferences(packManagedRefs),
-				AnalyzerReferences = this.BuildAnalyzerReferences(analyzerRefs),
+				AnalyzerReferences = this.BuildAnalyzerReferences(packAnalyzerRefs, useLegacyConflictResolution: !this.hasAuthoritativeAnalyzerSelections),
 				AnalyzerConfigFiles = this.BuildAnalyzerConfigFiles(),
 				AdditionalFiles = this.BuildSimplePaths(this.AdditionalFileLines),
 				EmbeddedResources = this.BuildEmbeddedResources(),
@@ -822,16 +917,17 @@ public static class CacheFileReader
 			return builder.ToImmutable();
 		}
 
-		private ImmutableArray<string> ExpandFrameworkPacks()
+		private (ImmutableArray<string> Managed, ImmutableArray<string> Analyzers) ExpandFrameworkPacks()
 		{
 			if (this.FrameworkPacks.Count == 0)
 			{
-				return [];
+				return ([], []);
 			}
 
 			string? targetFramework = this.GetTargetFramework();
 
 			ImmutableArray<string>.Builder managed = ImmutableArray.CreateBuilder<string>();
+			ImmutableArray<string>.Builder analyzers = ImmutableArray.CreateBuilder<string>();
 
 			// Probe both SDK install and NuGet locations. The writer always emits canonical
 			// pack names (e.g. Microsoft.NETCore.App.Ref) here regardless of where they were
@@ -841,9 +937,66 @@ public static class CacheFileReader
 				packName => this.resolver.FindRefPackDirectory(packName, targetFramework)
 					?? this.resolver.FindNuGetFrameworkPackDirectory(packName, targetFramework),
 				managed,
+				analyzers,
 				this.cancellationToken);
 
-			return managed.ToImmutable();
+			return (managed.ToImmutable(), analyzers.ToImmutable());
+		}
+
+		private ImmutableArray<string> ExpandSdkAnalyzerPacks()
+		{
+			if (this.SdkAnalyzerPacks.Count == 0)
+				return [];
+
+			string? targetFramework = this.GetTargetFramework();
+			ImmutableArray<string>.Builder analyzerRefs = ImmutableArray.CreateBuilder<string>();
+			foreach (string packageId in this.SdkAnalyzerPacks)
+			{
+				this.cancellationToken.ThrowIfCancellationRequested();
+				if (string.IsNullOrWhiteSpace(packageId))
+					continue;
+
+				string? packageDirectory = this.resolver.FindSdkAnalyzerPackDirectory(packageId, targetFramework);
+				if (packageDirectory is null)
+					continue;
+
+				string analyzerDirectory = Path.Join(packageDirectory, "analyzers", "dotnet", "cs");
+				if (!Directory.Exists(analyzerDirectory))
+					continue;
+
+				List<string> analyzerPaths = [];
+				foreach (string analyzerPath in Directory.EnumerateFiles(analyzerDirectory, "*.dll", SearchOption.AllDirectories))
+				{
+					this.cancellationToken.ThrowIfCancellationRequested();
+					analyzerPaths.Add(analyzerPath);
+				}
+
+				analyzerPaths.Sort(StringComparer.OrdinalIgnoreCase);
+				foreach (string analyzerPath in analyzerPaths)
+					analyzerRefs.Add(this.Pool(analyzerPath));
+			}
+
+			return analyzerRefs.ToImmutable();
+		}
+
+		private ImmutableArray<string> FilterLegacyInterceptorGenerators(ImmutableArray<string> analyzerReferences)
+		{
+			string? interceptorsNamespaces = GetInterceptorsNamespaces(this.CommandLineArguments);
+			ImmutableArray<string>.Builder filtered = ImmutableArray.CreateBuilder<string>(analyzerReferences.Length);
+			foreach (string analyzerPath in analyzerReferences)
+			{
+				if (!IsLegacyInterceptorGeneratorPermitted(analyzerPath, interceptorsNamespaces))
+				{
+					System.Diagnostics.Trace.TraceInformation(
+						"[lscache] Skipping legacy analyzer {0} because its interceptor namespace is not enabled.",
+						analyzerPath);
+					continue;
+				}
+
+				filtered.Add(analyzerPath);
+			}
+
+			return filtered.ToImmutable();
 		}
 
 		private ImmutableArray<string> ExpandSelectedPackAnalyzers(List<string> lines, bool isFrameworkPack)
@@ -856,7 +1009,6 @@ public static class CacheFileReader
 				this.cancellationToken.ThrowIfCancellationRequested();
 				int separator = selection.IndexOf('/');
 				if (separator <= 0
-					|| !selection.AsSpan(separator + 1).StartsWith("analyzers/", StringComparison.OrdinalIgnoreCase)
 					|| selection.IndexOfAny(['\\', ':']) >= 0
 					|| selection.Split('/').Any(static part => part is "" or "." or ".."))
 				{
@@ -893,6 +1045,7 @@ public static class CacheFileReader
 			List<string> packNames,
 			Func<string, string?> resolvePackDirectory,
 			ImmutableArray<string>.Builder managed,
+			ImmutableArray<string>.Builder analyzers,
 			CancellationToken cancellationToken)
 		{
 			foreach (string packName in packNames)
@@ -904,6 +1057,7 @@ public static class CacheFileReader
 
 				FrameworkListExpander.ExpansionResult result = FrameworkListExpander.Expand(packDir, cancellationToken);
 				managed.AddRange(result.ManagedAssemblyPaths);
+				analyzers.AddRange(result.AnalyzerCsPaths);
 			}
 		}
 
@@ -967,7 +1121,7 @@ public static class CacheFileReader
 			return null;
 		}
 
-		private ImmutableArray<string> BuildAnalyzerReferences(ImmutableArray<string> packAnalyzerRefs)
+		private ImmutableArray<string> BuildAnalyzerReferences(ImmutableArray<string> packAnalyzerRefs, bool useLegacyConflictResolution)
 		{
 			List<string> analyzerLines = this.AnalyzerReferenceLines;
 			if (!this.resolver.IsNetSdkBound)
@@ -992,13 +1146,26 @@ public static class CacheFileReader
 				return explicitRefs;
 			}
 
+			HashSet<string>? explicitBasenames = useLegacyConflictResolution ? BuildBasenameSet(explicitRefs) : null;
 			ImmutableArray<string>.Builder result = ImmutableArray.CreateBuilder<string>(explicitRefs.Length + packAnalyzerRefs.Length);
 			result.AddRange(explicitRefs);
 			foreach (string packRef in packAnalyzerRefs)
 			{
+				if (explicitBasenames?.Contains(Path.GetFileName(packRef)) == true)
+					continue;
+
 				result.Add(this.Pool(packRef));
 			}
 			return result.ToImmutable();
+		}
+
+		private static HashSet<string> BuildBasenameSet(ImmutableArray<string> paths)
+		{
+			HashSet<string> set = new(StringComparer.OrdinalIgnoreCase);
+			foreach (string path in paths)
+				set.Add(Path.GetFileName(path));
+
+			return set;
 		}
 
 		/// <summary>

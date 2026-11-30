@@ -58,7 +58,7 @@ public class LsCacheRoundTripEquivalenceTests
 				reader, resolver, pack.Root, projectFile, null, null, TestContext.Current.CancellationToken);
 
 			var slice = Assert.Single(slices);
-			Assert.Equal(keepOne ? 2 : 1, slice.AnalyzerReferences.Length);
+			Assert.Equal(keepOne ? 1 : 0, slice.AnalyzerReferences.Length);
 			Assert.DoesNotContain(slice.AnalyzerReferences, path => path.EndsWith("Microsoft.Extensions.Logging.Generators.dll", StringComparison.Ordinal));
 			if (keepOne)
 				Assert.Contains(kept, slice.AnalyzerReferences);
@@ -146,8 +146,8 @@ public class LsCacheRoundTripEquivalenceTests
 				analyzerReferences: analyzerRefs,
 				analyzerConfigFiles: null, additionalFiles: null, projectReferences: null);
 
-			// Sanity: writer produced version=3 + a [frameworkPacks] section, and dropped pack DLLs.
-			Assert.Contains("version=3", content);
+			// Sanity: writer produced version=2.4 + a [frameworkPacks] section, and dropped pack DLLs.
+			Assert.Contains("version=2.4", content);
 			Assert.Contains("[frameworkPacks]", content);
 			Assert.Contains("Test.Equivalence.App.Ref", content);
 			Assert.DoesNotContain("System.Sample.dll", content);
@@ -221,7 +221,11 @@ public class LsCacheRoundTripEquivalenceTests
 			var slice = Assert.Single(slices);
 			Assert.Equal(keepOne ? 1 : 0, slice.AnalyzerReferences.Length);
 			if (keepOne)
-				Assert.Equal(analyzer, slice.AnalyzerReferences[0], ignoreCase: OperatingSystem.IsWindows());
+			{
+				string selectedAnalyzer = Assert.Single(slice.AnalyzerReferences);
+				Assert.EndsWith(Path.Combine("analyzers", "dotnet", "cs", "Kept.dll"), selectedAnalyzer);
+				Assert.True(File.Exists(selectedAnalyzer));
+			}
 			Assert.DoesNotContain("10.0.7", content);
 			Assert.DoesNotContain(pack.NuGetRoot.Replace('\\', '/'), content);
 		}

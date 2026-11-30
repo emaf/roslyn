@@ -66,7 +66,7 @@ public class ProjectDataMergerTests
 			Assert.True(File.Exists(outPath));
 			string content = File.ReadAllText(outPath).Replace("\r\n", "\n");
 			string[] lines = content.Split('\n');
-			Assert.Equal("version=3", lines[0]);
+			Assert.Equal("version=2.4", lines[0]);
 			Assert.DoesNotContain("hash=", content);
 			Assert.Contains("# This file caches", content);
 			Assert.DoesNotContain("TargetFramework=net8.0", content);
@@ -198,7 +198,7 @@ public class ProjectDataMergerTests
 				outPath,
 				"""
                 hash=0000000000000000000000000000000000000000000000000000000000000000
-                version=3
+                version=2.3
 
                 # Existing committed cache.
 
@@ -228,6 +228,9 @@ public class ProjectDataMergerTests
                 [metadataReferences]
                 <NETFXREF>/v4.7.2/
                  mscorlib.dll
+
+                [sdkAnalyzerPacks]
+                Microsoft.NET.ILLink.Tasks
                 """);
 
 			int count = ProjectDataMerger.Merge(outPath, [net10Slice], "net10.0", preserveExistingSlices: true);
@@ -241,6 +244,8 @@ public class ProjectDataMergerTests
 			string preservedNetFrameworkBlock = GetSliceBlock(content, "net472");
 			Assert.Contains("<NETFXREF>/v4.7.2/", preservedNetFrameworkBlock);
 			Assert.Contains(" mscorlib.dll", preservedNetFrameworkBlock);
+			Assert.Contains("[sdkAnalyzerPacks]", preservedNetFrameworkBlock);
+			Assert.Contains("Microsoft.NET.ILLink.Tasks", preservedNetFrameworkBlock);
 		}
 		finally { Directory.Delete(dir, recursive: true); }
 	}
@@ -255,12 +260,12 @@ public class ProjectDataMergerTests
 			File.WriteAllText(net10Slice, "[project]\nlanguage=C#\nlastDtbSucceeded\n[sliceDimensions]\nTargetFramework=net10.0\n[commandLineArguments]\n/langversion:preview\n");
 			string outPath = Path.Combine(dir, "out.lscache");
 
-			// The existing merged cache is a FUTURE major (version=4): its grammar may differ from this
+			// The existing merged cache is a FUTURE major (version=3): its grammar may differ from this
 			// writer's, so its slices must NOT be parsed-and-re-emitted under the current version= header.
 			File.WriteAllText(
 				outPath,
 				"""
-                version=4
+                version=3
 
                 [project]
                 project=Sample.csproj
@@ -283,9 +288,9 @@ public class ProjectDataMergerTests
 
 			Assert.Equal(1, count);
 			string content = File.ReadAllText(outPath).Replace("\r\n", "\n");
-			Assert.StartsWith("version=3", content);
+			Assert.StartsWith("version=2.4", content);
 			Assert.Contains("/langversion:preview", content);
-			// The incompatible-major slice content must be gone — not re-emitted under version=3.
+			// The incompatible-major slice content must be gone — not re-emitted under version=2.
 			Assert.DoesNotContain("future_major_payload.dll", content);
 			Assert.DoesNotContain("TargetFramework=net472", content);
 		}

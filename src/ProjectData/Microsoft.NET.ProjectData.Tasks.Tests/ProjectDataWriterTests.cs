@@ -163,7 +163,7 @@ public class ProjectDataWriterTests
 	{
 		string content = Build();
 
-		Assert.StartsWith("version=3", content);
+		Assert.StartsWith("version=2.4", content);
 		Assert.Contains("aka.ms/lscache", content);
 		Assert.Contains("dotnet.projectsystem.cacheInProjectFolder", content);
 	}
@@ -173,7 +173,7 @@ public class ProjectDataWriterTests
 	{
 		string content = Build(writeHeader: false);
 
-		Assert.DoesNotContain("version=3", content);
+		Assert.DoesNotContain("version=2.4", content);
 		Assert.StartsWith("[project]", content.TrimStart('\r', '\n'));
 	}
 
@@ -690,12 +690,12 @@ public class ProjectDataWriterTests
 		{
 			Directory.CreateDirectory(outputDir);
 
-			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer => writer.Write("version=3\n"), tempDir);
+			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer => writer.Write("version=2.4\n"), tempDir);
 
 			Assert.True(Directory.Exists(tempDir));
 			Assert.Empty(Directory.GetFiles(outputDir, "*.tmp"));
 			Assert.Empty(Directory.GetFiles(tempDir, "*.tmp"));
-			Assert.Equal("version=3\n", File.ReadAllText(outputPath));
+			Assert.Equal("version=2.4\n", File.ReadAllText(outputPath));
 		}
 		finally
 		{
@@ -920,7 +920,7 @@ public class ProjectDataWriterTests
 	{
 		string dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
 		string outputPath = Path.Combine(dir, "test.lscache");
-		const string ExistingContent = "version=3.1\n[project]\nlanguage=C#\n";
+		const string ExistingContent = "version=2.5\n[project]\nlanguage=C#\n";
 		try
 		{
 			Directory.CreateDirectory(dir);
@@ -930,7 +930,7 @@ public class ProjectDataWriterTests
 
 			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer =>
 			{
-				writer.WriteLine("version=3.2");
+				writer.WriteLine("version=2.6");
 				writer.WriteLine("[project]");
 				writer.WriteLine("language=C#");
 			});
@@ -952,18 +952,18 @@ public class ProjectDataWriterTests
 		try
 		{
 			Directory.CreateDirectory(dir);
-			File.WriteAllText(outputPath, "version=3.1\n[properties]\nAssemblyName=Sample\n", new UTF8Encoding(false));
+			File.WriteAllText(outputPath, "version=2.5\n[properties]\nAssemblyName=Sample\n", new UTF8Encoding(false));
 
 			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer =>
 			{
-				writer.WriteLine("version=3.2");
+				writer.WriteLine("version=2.6");
 				writer.WriteLine("[properties]");
 				writer.WriteLine("AssemblyName=Sample");
 				writer.WriteLine("IsTestProject=true");
 			});
 
 			Assert.Equal(
-				"version=3.2\n[properties]\nAssemblyName=Sample\nIsTestProject=true\n",
+				"version=2.6\n[properties]\nAssemblyName=Sample\nIsTestProject=true\n",
 				File.ReadAllText(outputPath));
 		}
 		finally
@@ -1025,11 +1025,11 @@ public class ProjectDataWriterTests
 		{
 			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer =>
 			{
-				writer.WriteLine("version=3");
+				writer.WriteLine("version=2.4");
 				writer.WriteLine("[project]");
 			});
 
-			Assert.Equal("version=3\n[project]\n", File.ReadAllText(outputPath));
+			Assert.Equal("version=2.4\n[project]\n", File.ReadAllText(outputPath));
 		}
 		finally
 		{
@@ -1091,7 +1091,7 @@ public class ProjectDataWriterTests
 	{
 		string dir = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
 		string outputPath = Path.Combine(dir, "test.lscache");
-		string body = "version=3\n[project]\n";
+		string body = "version=2.4\n[project]\n";
 		try
 		{
 			Directory.CreateDirectory(dir);
@@ -1099,7 +1099,7 @@ public class ProjectDataWriterTests
 
 			ProjectDataWriter.AtomicWriteStreamed(outputPath, writer =>
 			{
-				writer.WriteLine("version=3");
+				writer.WriteLine("version=2.4");
 				writer.WriteLine("[project]");
 			});
 
@@ -1927,6 +1927,7 @@ public class ProjectDataWriterTests
 
 			int packagesIdx = content.IndexOf("[sdkAnalyzerPackageReferences]");
 			int analyzerIdx = content.IndexOf("[analyzerReferences]");
+			Assert.Contains("[sdkAnalyzerPacks]\nMicrosoft.NET.ILLink.Tasks", content);
 			Assert.True(packagesIdx > 0, "[sdkAnalyzerPackageReferences] section expected");
 			Assert.True(analyzerIdx > packagesIdx, "[sdkAnalyzerPackageReferences] must precede [analyzerReferences]");
 			Assert.Contains("Microsoft.NET.ILLink.Tasks", content);

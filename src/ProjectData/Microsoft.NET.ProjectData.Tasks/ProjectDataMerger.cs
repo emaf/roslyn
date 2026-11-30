@@ -19,7 +19,7 @@ internal static class ProjectDataMerger
 	// gate slice preservation: an existing merged cache of a different major is incompatible and its
 	// slices must not be re-emitted under this header.
 	private static readonly int CurrentMajorVersion =
-		ForwardCompat.TryReadVersionHeader(CacheFormat.VersionHeader, out int major, out _) ? major : 3;
+		ForwardCompat.TryReadVersionHeader(CacheFormat.VersionHeader, out int major, out _) ? major : 2;
 
 	// Section names in output order.
 	private static readonly string[] ListSectionNames =
@@ -28,6 +28,7 @@ internal static class ProjectDataMerger
 		"sourceFiles",
 		"frameworkPacks",
 		"metadataReferences",
+		"sdkAnalyzerPacks",
 		"frameworkAnalyzerReferences",
 		"sdkAnalyzerPackageReferences",
 		"analyzerReferences",

@@ -260,8 +260,8 @@ internal static class ProjectDataWriter
 		// Metadata references expand from pack manifests; analyzer selections remain explicit,
 		// using version-independent pack-relative paths.
 		SortedSet<string> frameworkPacks = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-		SortedSet<string> frameworkAnalyzerReferences = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
-		SortedSet<string> sdkAnalyzerPackageReferences = new SortedSet<string>(StringComparer.OrdinalIgnoreCase);
+		SortedSet<string> frameworkAnalyzerReferences = new SortedSet<string>(PathComparer);
+		SortedSet<string> sdkAnalyzerPackageReferences = new SortedSet<string>(PathComparer);
 		SortedSet<string> sdkAnalyzerConfigPolicyLines = BuildSdkAnalyzerConfigPolicy(sdkAnalyzerConfigPolicy, targetFramework);
 		List<KeyValuePair<string, ITaskItem>> preparedMetadataRefs = PrepareMetadataRefs(
 			metadataReferences,
@@ -291,6 +291,7 @@ internal static class ProjectDataWriter
 		EmitSourceFileSection(writer, sourceFiles, resolver, projectFilePath, duplicateItemReporter);
 		WriteFrameworkPacksSection(writer, frameworkPacks);
 		EmitMetadataRefSection(writer, preparedMetadataRefs);
+		WriteSdkAnalyzerPacksSection(writer, sdkAnalyzerPackageReferences);
 		EmitSimplePathSection(writer, CacheFormat.SectionHeader(CacheFormat.Sections.FrameworkAnalyzerReferences), frameworkAnalyzerReferences.ToList());
 		WriteSdkAnalyzerPackageReferencesSection(writer, sdkAnalyzerPackageReferences);
 		EmitSimplePathSectionRequired(writer, CacheFormat.SectionHeader(CacheFormat.Sections.AnalyzerReferences), preparedAnalyzerRefs);
@@ -1005,7 +1006,10 @@ internal static class ProjectDataWriter
 			string? packName = TryExtractRefPackName(portable);
 			if (packName != null)
 			{
-				frameworkAnalyzerReferences.Add(GetPackAnalyzerReference(packName, portable));
+				if (TryGetPackAnalyzerReference(packName, portable, out string selection))
+					frameworkAnalyzerReferences.Add(selection);
+				else
+					AddDistinctPortablePath(result, seenResult, portable, CacheFormat.Sections.AnalyzerReferences, projectFilePath, duplicateItemReporter);
 				continue;
 			}
 			packName = TryExtractNuGetRefPackName(item, portable, targetFramework);
@@ -1013,13 +1017,19 @@ internal static class ProjectDataWriter
 			{
 				// See PrepareMetadataRefs for rationale: classify by canonical pack name,
 				// not resolution location.
-				frameworkAnalyzerReferences.Add(GetPackAnalyzerReference(packName, portable));
+				if (TryGetPackAnalyzerReference(packName, portable, out string selection))
+					frameworkAnalyzerReferences.Add(selection);
+				else
+					AddDistinctPortablePath(result, seenResult, portable, CacheFormat.Sections.AnalyzerReferences, projectFilePath, duplicateItemReporter);
 				continue;
 			}
 			string? sdkAnalyzerPackName = TryExtractSdkAnalyzerPackName(item, portable, sdkKnownAnalyzerPacks, targetFramework);
 			if (sdkAnalyzerPackName != null)
 			{
-				sdkAnalyzerPackageReferences.Add(GetPackAnalyzerReference(sdkAnalyzerPackName, portable));
+				if (TryGetPackAnalyzerReference(sdkAnalyzerPackName, portable, out string selection))
+					sdkAnalyzerPackageReferences.Add(selection);
+				else
+					AddDistinctPortablePath(result, seenResult, portable, CacheFormat.Sections.AnalyzerReferences, projectFilePath, duplicateItemReporter);
 				continue;
 			}
 			AddDistinctPortablePath(result, seenResult, portable, CacheFormat.Sections.AnalyzerReferences, projectFilePath, duplicateItemReporter);
@@ -1028,13 +1038,39 @@ internal static class ProjectDataWriter
 		return result;
 	}
 
-	private static string GetPackAnalyzerReference(string packName, string portablePath)
+	private static bool TryGetPackAnalyzerReference(string packName, string portablePath, out string selection)
 	{
-		int analyzerDirectory = portablePath.IndexOf("/analyzers/", StringComparison.OrdinalIgnoreCase);
-		if (analyzerDirectory < 0)
-			throw new InvalidOperationException($"Pack analyzer is not under an analyzers directory: {portablePath}");
+		string prefix;
+		if (portablePath.StartsWith(DotNetPacksPrefix, StringComparison.OrdinalIgnoreCase))
+		{
+			prefix = DotNetPacksPrefix;
+		}
+		else if (portablePath.StartsWith(NuGetPrefix, StringComparison.OrdinalIgnoreCase))
+		{
+			prefix = NuGetPrefix;
+		}
+		else
+		{
+			selection = string.Empty;
+			return false;
+		}
 
-		return packName + portablePath.Substring(analyzerDirectory);
+		int packageEnd = portablePath.IndexOf('/', prefix.Length);
+		if (packageEnd < 0)
+		{
+			selection = string.Empty;
+			return false;
+		}
+
+		int versionEnd = portablePath.IndexOf('/', packageEnd + 1);
+		if (versionEnd < 0 || versionEnd == portablePath.Length - 1)
+		{
+			selection = string.Empty;
+			return false;
+		}
+
+		selection = packName + "/" + portablePath[(versionEnd + 1)..];
+		return true;
 	}
 
 	private static List<string> ToSortedDistinctPortablePaths(
@@ -1135,6 +1171,22 @@ internal static class ProjectDataWriter
 		writer.WriteLine();
 		writer.WriteLine(CacheFormat.SectionHeader(CacheFormat.Sections.SdkAnalyzerConfigPolicy));
 		foreach (string policy in policies) writer.WriteLine(policy);
+	}
+
+	internal static void WriteSdkAnalyzerPacksSection(TextWriter writer, SortedSet<string> analyzerReferences)
+	{
+		SortedSet<string> packs = new(StringComparer.OrdinalIgnoreCase);
+		foreach (string reference in analyzerReferences)
+		{
+			int separator = reference.IndexOf('/');
+			if (separator > 0)
+				packs.Add(reference[..separator]);
+		}
+
+		if (packs.Count == 0) return;
+		writer.WriteLine();
+		writer.WriteLine(CacheFormat.SectionHeader(CacheFormat.Sections.SdkAnalyzerPacks));
+		foreach (string pack in packs) writer.WriteLine(pack);
 	}
 
 	// Returns the ref-pack name if <paramref name="portablePath"/> is rooted under

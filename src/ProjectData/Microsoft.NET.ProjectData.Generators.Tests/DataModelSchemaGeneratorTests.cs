@@ -251,8 +251,8 @@ public sealed class DataModelSchemaGeneratorTests
 	public void DataModelSchemaGenerator_DuplicateJsonField_ReportsDiagnostic()
 	{
 		string schema = ValidSchema.Replace(
-			"\"versionHeader\": \"version=2\",",
-			"\"versionHeader\": \"version=2\", \"versionHeader\": \"version=3\",",
+			"\"versionHeader\": \"version=2.4\",",
+			"\"versionHeader\": \"version=2.4\", \"versionHeader\": \"version=3\",",
 			StringComparison.Ordinal);
 
 		AssertInvalid(schema, "'cacheFormat' contains duplicate field 'versionHeader'.");
@@ -407,7 +407,7 @@ public sealed class DataModelSchemaGeneratorTests
 		    }
 		  },
 		  "cacheFormat": {
-		    "versionHeader": "version=2",
+		    "versionHeader": "version=2.4",
 		    "hashHeaderPrefix": "hash=",
 		    "sliceSeparator": "---",
 		    "sectionOpen": "[",
