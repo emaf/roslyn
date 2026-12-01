@@ -576,6 +576,7 @@ internal sealed partial class ProjectSystemProjectFactory : IDisposable
             // but metadata references come in later. CanConvertMetadataReferenceToProjectReference isn't terribly expensive
             // but when called enough times things can start to add up.
             if (projectToRetarget.MetadataReferences.Count > 0 &&
+                HasMetadataReferenceWithPath(projectToRetarget.MetadataReferences, outputPath) &&
                 TryGetReferenceInformation(projectToRetarget.Id, projectUpdateState, out var projectReferenceInfo) &&
                 CanConvertMetadataReferenceToProjectReference(solutionChanges.Solution, projectToRetarget, candidateProjectState))
             {
@@ -604,6 +605,29 @@ internal sealed partial class ProjectSystemProjectFactory : IDisposable
         }
 
         return projectUpdateState;
+    }
+
+    /// <summary>
+    /// Caches the file paths of each (immutable) metadata reference list, so that adding an output path during solution
+    /// load does not rescan every reference of every project. Without this, loading N projects is O(N^2 * references).
+    /// </summary>
+    private static readonly ConditionalWeakTable<IReadOnlyList<MetadataReference>, HashSet<string>> s_metadataReferencePathsCache = new();
+
+    private static bool HasMetadataReferenceWithPath(IReadOnlyList<MetadataReference> metadataReferences, string path)
+    {
+        var paths = s_metadataReferencePathsCache.GetValue(metadataReferences, static references =>
+        {
+            var set = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var reference in references)
+            {
+                if (reference is PortableExecutableReference { FilePath: { } filePath })
+                    set.Add(filePath);
+            }
+
+            return set;
+        });
+
+        return paths.Contains(path);
     }
 
     [PerformanceSensitive("https://github.com/dotnet/roslyn/issues/31306",
