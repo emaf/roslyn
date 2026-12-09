@@ -567,28 +567,27 @@ internal sealed partial class ProjectSystemProject
             }
         }
 
-        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, MaxMetadataReferenceCreationParallelism) };
         if (referencesToCreate.Length == 1)
         {
             Create(referencesToCreate[0]);
         }
-        else if (useAsync)
-        {
-            await Parallel.ForEachAsync(referencesToCreate, options, (reference, _) =>
-            {
-                Create(reference);
-                return default;
-            }).ConfigureAwait(false);
-        }
         else
         {
-            Parallel.ForEach(referencesToCreate, options, Create);
+            // Many projects' batches can complete at once, and opening files blocks the calling thread, so bound the
+            // work across all batches rather than per batch to avoid starving the thread pool of request handlers.
+            var tasks = referencesToCreate.Select(reference => Task.Factory.StartNew(
+                () => Create(reference), CancellationToken.None, TaskCreationOptions.None, s_metadataReferenceCreationScheduler)).ToArray();
+            if (useAsync)
+                await Task.WhenAll(tasks).ConfigureAwait(false);
+            else
+                Task.WaitAll(tasks);
         }
 
         return references;
     }
 
-    private const int MaxMetadataReferenceCreationParallelism = 8;
+    private static readonly TaskScheduler s_metadataReferenceCreationScheduler = new ConcurrentExclusiveSchedulerPair(
+        TaskScheduler.Default, maxConcurrencyLevel: Math.Max(1, Math.Min(Environment.ProcessorCount / 2, 4))).ConcurrentScheduler;
 
     private async Task OnBatchScopeDisposedMaybeAsync(bool useAsync)
     {
