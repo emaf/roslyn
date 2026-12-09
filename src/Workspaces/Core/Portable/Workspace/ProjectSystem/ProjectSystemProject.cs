@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Collections.Immutable;
 using System.Diagnostics;
@@ -533,6 +534,62 @@ internal sealed partial class ProjectSystemProject
         }
     }
 
+    /// <summary>
+    /// Creates the metadata references added in the current batch without holding the workspace-wide lock. References
+    /// that will likely become project references are skipped; anything not created here is created under the lock
+    /// as before, which also reports any failure.
+    /// </summary>
+    private async Task<IReadOnlyDictionary<(string path, MetadataReferenceProperties properties), PortableExecutableReference>?> PrecreateMetadataReferencesMaybeAsync(bool useAsync)
+    {
+        Debug.Assert(_gate.CurrentCount == 0);
+
+        var referencesToCreate = _metadataReferencesAddedInBatch
+            .Where(reference => !_projectSystemProjectFactory.IsLikelyProjectOutputPath(reference.path))
+            .Distinct()
+            .ToArray();
+        if (referencesToCreate.Length == 0)
+            return null;
+
+        var solutionServices = _projectSystemProjectFactory.SolutionServices;
+        var references = new ConcurrentDictionary<(string path, MetadataReferenceProperties properties), PortableExecutableReference>();
+
+        void Create((string path, MetadataReferenceProperties properties) reference)
+        {
+            try
+            {
+                // The metadata service is thread-safe and returns a single shared instance per file and properties,
+                // so concurrent batches referencing the same file don't create duplicates.
+                references[reference] = CreateMetadataReference_NoLock(reference.path, reference.properties, solutionServices);
+            }
+            catch (Exception)
+            {
+                // Leave it to the in-lock creation, which reports the failure exactly as it did before.
+            }
+        }
+
+        var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Min(Environment.ProcessorCount, MaxMetadataReferenceCreationParallelism) };
+        if (referencesToCreate.Length == 1)
+        {
+            Create(referencesToCreate[0]);
+        }
+        else if (useAsync)
+        {
+            await Parallel.ForEachAsync(referencesToCreate, options, (reference, _) =>
+            {
+                Create(reference);
+                return default;
+            }).ConfigureAwait(false);
+        }
+        else
+        {
+            Parallel.ForEach(referencesToCreate, options, Create);
+        }
+
+        return references;
+    }
+
+    private const int MaxMetadataReferenceCreationParallelism = 8;
+
     private async Task OnBatchScopeDisposedMaybeAsync(bool useAsync)
     {
         using (useAsync ? await _gate.DisposableWaitAsync().ConfigureAwait(false) : _gate.DisposableWait())
@@ -558,6 +615,10 @@ internal sealed partial class ProjectSystemProject
             ImmutableArray<(DocumentId documentId, SourceTextContainer textContainer)> analyzerConfigDocumentsToOpen = [];
 
             var hasAnalyzerChanges = _analyzersAddedInBatch.Count > 0 || _analyzersRemovedInBatch.Count > 0;
+
+            // Opening reference files can be slow (for example when scanned on open), so do it before taking the
+            // workspace-wide lock that every other project's batch needs.
+            var precreatedMetadataReferences = await PrecreateMetadataReferencesMaybeAsync(useAsync).ConfigureAwait(false);
 
             await _projectSystemProjectFactory.ApplyBatchChangeToWorkspaceMaybeAsync(useAsync, (solutionChanges, projectUpdateState) =>
             {
@@ -592,7 +653,7 @@ internal sealed partial class ProjectSystemProject
                 documentFileNamesAdded = documentFileNamesAddedBuilder.ToImmutable();
 
                 projectUpdateState = UpdateMetadataReferences(
-                    projectBeforeMutations, solutionChanges, projectUpdateState, _metadataReferencesRemovedInBatch, _metadataReferencesAddedInBatch);
+                    projectBeforeMutations, solutionChanges, projectUpdateState, _metadataReferencesRemovedInBatch, _metadataReferencesAddedInBatch, precreatedMetadataReferences);
 
                 UpdateProjectReferences(
                     Id, solutionChanges, _projectReferencesRemovedInBatch, _projectReferencesAddedInBatch);
@@ -649,7 +710,8 @@ internal sealed partial class ProjectSystemProject
             SolutionChangeAccumulator solutionChanges,
             ProjectUpdateState projectUpdateState,
             List<(string path, MetadataReferenceProperties properties)> metadataReferencesRemovedInBatch,
-            List<(string path, MetadataReferenceProperties properties)> metadataReferencesAddedInBatch)
+            List<(string path, MetadataReferenceProperties properties)> metadataReferencesAddedInBatch,
+            IReadOnlyDictionary<(string path, MetadataReferenceProperties properties), PortableExecutableReference>? precreatedMetadataReferences)
         {
             var projectId = projectBeforeMutation.Id;
             using var _1 = ArrayBuilder<PortableExecutableReference>.GetInstance(out var peReferencesRemoved);
@@ -699,7 +761,12 @@ internal sealed partial class ProjectSystemProject
                     }
                     else
                     {
-                        var metadataReference = CreateMetadataReference_NoLock(path, properties, solutionChanges.Solution.Services);
+                        if (precreatedMetadataReferences is null ||
+                            !precreatedMetadataReferences.TryGetValue((path, properties), out var metadataReference))
+                        {
+                            metadataReference = CreateMetadataReference_NoLock(path, properties, solutionChanges.Solution.Services);
+                        }
+
                         peReferencesAdded.Add(metadataReference);
                     }
                 }

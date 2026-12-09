@@ -48,6 +48,14 @@ internal sealed partial class ProjectSystemProjectFactory : IDisposable
 
     public SolutionServices SolutionServices => this.Workspace.Services.SolutionServices;
 
+    /// <summary>
+    /// Whether <paramref name="path"/> is currently the output of a project in this workspace, in which case a
+    /// metadata reference to it will likely be converted to a project reference. This reads the state without taking
+    /// <see cref="_gate"/>, so it is only a hint.
+    /// </summary>
+    public bool IsLikelyProjectOutputPath(string path)
+        => Volatile.Read(ref _projectUpdateState).ProjectsByOutputPath.ContainsKey(path);
+
     private readonly Func<bool, ImmutableArray<string>, Task> _onDocumentsAddedMaybeAsync;
     private readonly Action<Project> _onProjectRemoved;
 

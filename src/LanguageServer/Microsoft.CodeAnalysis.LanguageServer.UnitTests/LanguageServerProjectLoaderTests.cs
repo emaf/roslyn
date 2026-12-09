@@ -301,6 +301,53 @@ public sealed class LanguageServerProjectLoaderTests(ITestOutputHelper testOutpu
     }
 
     [Fact]
+    public async Task BatchedMetadataReferencesKeepOrderAndConvertProjectOutputs()
+    {
+        await using var server = await CreateLanguageServerAsync(serverConfiguration: ServerConfigurationWithoutDevKit);
+        var loader = server.GetRequiredLspService<TestProjectLoader>();
+        var factory = loader.WorkspaceFactory.HostProjectFactory;
+        var hostInfo = loader.WorkspaceFactory.ProjectSystemHostInfo;
+
+        var referencedOutputPath = Path.Combine(TempRoot.Root, "Referenced.dll");
+        var referencedProject = await factory.CreateAndAddToWorkspaceAsync(
+            "Referenced", LanguageNames.CSharp,
+            new ProjectSystemProjectCreationInfo { AssemblyName = "Referenced", CompilationOutputAssemblyFilePath = referencedOutputPath },
+            hostInfo);
+        referencedProject.OutputFilePath = referencedOutputPath;
+
+        var project = await factory.CreateAndAddToWorkspaceAsync(
+            "Referencing", LanguageNames.CSharp, new ProjectSystemProjectCreationInfo { AssemblyName = "Referencing" }, hostInfo);
+
+        var existingPaths = Enumerable.Range(0, 12).Select(i =>
+        {
+            var path = Path.Combine(TempRoot.Root, $"Reference{i}.dll");
+            File.Copy(typeof(object).Assembly.Location, path, overwrite: true);
+            return path;
+        }).ToArray();
+        var missingPath = Path.Combine(TempRoot.Root, "Missing.dll");
+        var aliased = MetadataReferenceProperties.Assembly.WithAliases(["alias"]);
+
+        await using (await project.CreateBatchScopeAsync(CancellationToken.None))
+        {
+            project.AddMetadataReference(existingPaths[0], MetadataReferenceProperties.Assembly);
+            project.AddMetadataReference(missingPath, MetadataReferenceProperties.Assembly);
+            project.AddMetadataReference(referencedOutputPath, MetadataReferenceProperties.Assembly);
+            foreach (var path in existingPaths.Skip(1))
+                project.AddMetadataReference(path, MetadataReferenceProperties.Assembly);
+            project.AddMetadataReference(existingPaths[0], aliased);
+        }
+
+        var workspaceProject = loader.WorkspaceFactory.HostWorkspace.CurrentSolution.GetProject(project.Id)!;
+        var references = workspaceProject.MetadataReferences.Cast<PortableExecutableReference>().ToArray();
+        Assert.Equal(
+            [existingPaths[0], missingPath, .. existingPaths.Skip(1), existingPaths[0]],
+            references.Select(r => r.FilePath));
+        Assert.Equal("alias", Assert.Single(references[^1].Properties.Aliases));
+        Assert.Same(references[0].GetMetadataId(), references[^1].GetMetadataId());
+        Assert.Equal(referencedProject.Id, Assert.Single(workspaceProject.ProjectReferences).ProjectId);
+    }
+
+    [Fact]
     public async Task WaitForAllProjectLoadsAsyncUsesCanonicalSnapshot()
     {
         await using var server = await CreateLanguageServerAsync(serverConfiguration: ServerConfigurationWithoutDevKit);
