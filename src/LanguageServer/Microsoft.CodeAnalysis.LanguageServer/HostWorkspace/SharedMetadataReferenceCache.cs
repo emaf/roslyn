@@ -78,6 +78,20 @@ internal sealed class SharedMetadataReferenceCache(int cleanupThreshold = 500)
             out PortableExecutableReference result,
             out bool added)
         {
+            // Read the timestamp before taking the lock so file system latency doesn't serialize every caller that
+            // references this file.
+            DateTime timestamp;
+            try
+            {
+                timestamp = ProjectLoadFileStateCache.GetFileTimeStamp(fullPath);
+            }
+            catch (Exception e) when (IOUtilities.IsNormalIOException(e))
+            {
+                result = createReference(fullPath, properties);
+                added = false;
+                return true;
+            }
+
             lock (_gate)
             {
                 if (_isRemoved)
@@ -85,18 +99,6 @@ internal sealed class SharedMetadataReferenceCache(int cleanupThreshold = 500)
                     result = null!;
                     added = false;
                     return false;
-                }
-
-                DateTime timestamp;
-                try
-                {
-                    timestamp = ProjectLoadFileStateCache.GetFileTimeStamp(fullPath);
-                }
-                catch (Exception e) when (IOUtilities.IsNormalIOException(e))
-                {
-                    result = createReference(fullPath, properties);
-                    added = false;
-                    return true;
                 }
 
                 if (_timestamp == timestamp)
