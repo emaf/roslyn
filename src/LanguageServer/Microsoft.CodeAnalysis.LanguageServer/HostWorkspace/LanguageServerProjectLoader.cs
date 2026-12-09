@@ -181,6 +181,7 @@ internal abstract partial class LanguageServerProjectLoader : IAsyncDisposable
         // A batch runs on the context of whichever AddWork caller started it, which may be a file-change
         // notification or other non-request caller that carries no ambient instance of its own.
         using var _ = RoslynTelemetry.SetCurrent(Telemetry);
+        using var loadScope = ProjectLoadFileStateCache.BeginLoadScope();
 
         // TODO: support configuration switching
         var stopwatch = Stopwatch.StartNew();

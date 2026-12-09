@@ -8,6 +8,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.CodeAnalysis.Diagnostics;
 using Microsoft.CodeAnalysis.Host;
+using Microsoft.CodeAnalysis.ProjectSystem;
 using Microsoft.CodeAnalysis.Serialization;
 using Roslyn.Utilities;
 
@@ -43,7 +44,7 @@ internal sealed partial class IsolatedAnalyzerReferenceSet
     {
         try
         {
-            return AssemblyUtilities.ReadMvid(filePath);
+            return ProjectLoadFileStateCache.ReadMvid(filePath);
         }
         catch
         {

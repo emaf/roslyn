@@ -9,6 +9,7 @@ using System.IO;
 using System.Threading;
 using Microsoft.CodeAnalysis.Collections;
 using Microsoft.CodeAnalysis.Host;
+using Microsoft.CodeAnalysis.ProjectSystem;
 using Microsoft.CodeAnalysis.Shared.Utilities;
 using Roslyn.Utilities;
 
@@ -89,7 +90,7 @@ internal sealed class SharedMetadataReferenceCache(int cleanupThreshold = 500)
                 DateTime timestamp;
                 try
                 {
-                    timestamp = FileUtilities.GetFileTimeStamp(fullPath);
+                    timestamp = ProjectLoadFileStateCache.GetFileTimeStamp(fullPath);
                 }
                 catch (Exception e) when (IOUtilities.IsNormalIOException(e))
                 {

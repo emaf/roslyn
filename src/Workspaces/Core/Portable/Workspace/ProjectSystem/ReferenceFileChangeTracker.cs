@@ -54,7 +54,12 @@ internal sealed class ReferenceFileChangeTracker : IDisposable
         _fileReferenceChangeContext = new Lazy<IFileChangeContext>(() =>
         {
             var fileReferenceChangeContext = fileChangeWatcher.CreateContext(GetAdditionalWatchedDirectories());
-            fileReferenceChangeContext.FileChanged += (s, e) => _workQueue.AddWork(e.FilePath);
+            fileReferenceChangeContext.FileChanged += (s, e) =>
+            {
+                // A reference changed on disk, so state read earlier in the current load may be stale.
+                ProjectLoadFileStateCache.Invalidate();
+                _workQueue.AddWork(e.FilePath);
+            };
             return fileReferenceChangeContext;
         });
 

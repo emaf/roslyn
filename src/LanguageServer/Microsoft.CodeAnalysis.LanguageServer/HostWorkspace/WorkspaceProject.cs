@@ -3,6 +3,7 @@
 // See the LICENSE file in the project root for more information.
 
 using Microsoft.CodeAnalysis.Host;
+using Microsoft.CodeAnalysis.ProjectSystem;
 using Microsoft.CodeAnalysis.Remote.ProjectSystem;
 using Microsoft.CodeAnalysis.Workspaces.ProjectSystem;
 using Microsoft.Extensions.Logging;
@@ -195,17 +196,28 @@ internal sealed class WorkspaceProject : IWorkspaceProject
 
     public async Task<IWorkspaceProjectBatch> StartBatchAsync(CancellationToken cancellationToken)
     {
-        // Create a batch scope, just so we have asynchronous closing and application of the batch.
-        var disposableBatchScope = await _project.CreateBatchScopeAsync(cancellationToken).ConfigureAwait(false);
-        await using var _ = disposableBatchScope.ConfigureAwait(false);
+        // The batch is one step of a project load; share reference file checks with the rest of that load.
+        var loadScope = ProjectLoadFileStateCache.KeepLoadAlive();
+        try
+        {
+            // Create a batch scope, just so we have asynchronous closing and application of the batch.
+            var disposableBatchScope = await _project.CreateBatchScopeAsync(cancellationToken).ConfigureAwait(false);
+            await using var _ = disposableBatchScope.ConfigureAwait(false);
 
-        return new WorkspaceProjectBatch(_project.CreateBatchScope(), _logger);
+            return new WorkspaceProjectBatch(_project.CreateBatchScope(), loadScope, _logger);
+        }
+        catch
+        {
+            loadScope.Dispose();
+            throw;
+        }
     }
 
     private async Task RunAndReportNFWAsync(Action action, CancellationToken cancellationToken)
     {
         try
         {
+            using var loadScope = ProjectLoadFileStateCache.BeginLoadScope();
             var disposableBatchScope = await _project.CreateBatchScopeAsync(cancellationToken).ConfigureAwait(false);
             await using var _ = disposableBatchScope.ConfigureAwait(false);
             action();
@@ -219,11 +231,13 @@ internal sealed class WorkspaceProject : IWorkspaceProject
     private sealed class WorkspaceProjectBatch : IWorkspaceProjectBatch
     {
         private IAsyncDisposable? _batch;
+        private readonly IDisposable _loadScope;
         private readonly ILogger _logger;
 
-        public WorkspaceProjectBatch(IAsyncDisposable batch, ILogger logger)
+        public WorkspaceProjectBatch(IAsyncDisposable batch, IDisposable loadScope, ILogger logger)
         {
             _batch = batch;
+            _loadScope = loadScope;
             _logger = logger;
         }
 
@@ -234,6 +248,8 @@ internal sealed class WorkspaceProject : IWorkspaceProject
 
             try
             {
+                // Applying the batch creates the project's references; let that flow use the load's file cache.
+                using var applyScope = ProjectLoadFileStateCache.BeginLoadScope();
                 await _batch.DisposeAsync().ConfigureAwait(false);
                 _batch = null;
             }
@@ -241,10 +257,15 @@ internal sealed class WorkspaceProject : IWorkspaceProject
             {
                 throw ExceptionUtilities.Unreachable();
             }
+            finally
+            {
+                _loadScope.Dispose();
+            }
         }
 
         public void Dispose()
         {
+            _loadScope.Dispose();
         }
     }
 }
